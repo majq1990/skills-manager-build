@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.15] - 2026-12-14
+
+### Release Overview
+- feedback-monitor hook timeout poison-pill fix + enterprise login token auto-renewal loop (full-chain postmortem of the 2026-12-14 WorkBuddy "hook timed out after 15000ms" incident)
+
+### User-facing
+- **Fixed the poison pill that stalled WorkBuddy**: after the enterprise token expired, every feedback submission failed and queued up; the plugin re-sent the whole queue on every tool call and only persisted progress after a full pass, exceeding the 15s hook budget and getting killed mid-run, so the queue never shrank and even prompt submissions got blocked. Now: offline-queue flushing runs in a detached background process and the hook itself never waits on the network; each pass retries at most 10 records with incremental persistence; 401/403 responses are archived immediately instead of spinning; the turn tracker prunes itself beyond 500 sessions (19 days accumulated 2,670 entries / 371KB in the field)
+- **Enterprise login token auto-renewal**: at startup, when the token has less than 7 days left, a fresh JWT is fetched from the server and written back to each agent's token file - no re-login needed; when the token is already expired, startup also clears the stale copies in each agent's directory instead of leaving the poison behind for the feedback plugin
+- Fixed the token-file permission defect: the owner was restricted to read-only, so even re-login could not write back a fresh token and files stayed on the very first install's credentials - now the owner gets full control and other accounts get none
+
+### Developer & Governance
+- Server counterpart (skill-server 2cb54e3, already live): `/auth/refresh` now accepts any signature-valid token expired no more than 30 days (`JWT_REFRESH_GRACE_DAYS` tunable), re-verifying the account via the admin API key instead of in-memory stored passwords, so the renewal chain survives server restarts
 ## [1.25.14] - 2026-11-01
 
 ### Release Overview
