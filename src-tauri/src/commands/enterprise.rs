@@ -174,10 +174,20 @@ pub async fn enterprise_logout(
 ///
 /// 在 `setup()` 里同步调用：只做一次 sqlite 读 + 内存赋值，反馈插件的 token
 /// 文件重投（icacls × 3）丢到阻塞线程池，不占启动关键路径。
-pub fn restore_session(store: &crate::core::skill_store::SkillStore) {
-    let Some(session) = crate::core::enterprise_session::restore(store) else {
-        log::info!("企业登录态: 无可用登录态，保持未登录");
-        return;
+pub fn restore_session(store: &std::sync::Arc<crate::core::skill_store::SkillStore>) {
+    let session = match crate::core::enterprise_session::restore(store) {
+        crate::core::enterprise_session::Restored::Session(s) => s,
+        crate::core::enterprise_session::Restored::Expired => {
+            // 反馈插件目录里还躺着同一个过期 JWT，hook 每次上报都拿它撞 401
+            // （2026-12-14 hook 毒丸复盘的毒源滞留问题）——一并清掉。
+            crate::core::feedback_token::clear_token();
+            log::info!("企业登录态: 落盘 token 已过期，已连反馈插件的 token 文件一起清理");
+            return;
+        }
+        crate::core::enterprise_session::Restored::None => {
+            log::info!("企业登录态: 无可用登录态，保持未登录");
+            return;
+        }
     };
 
     {
@@ -191,6 +201,34 @@ pub fn restore_session(store: &crate::core::skill_store::SkillStore) {
     tauri::async_runtime::spawn_blocking(move || {
         crate::core::feedback_token::write_token(&token);
     });
+
+    // 主动续期（2026-12-14 hook 毒丸复盘）：JWT 30 天 TTL，过期后反馈插件集体
+    // 401、企业功能全停。剩余 <7 天就先换新——服务端 /auth/refresh 凭登录时存
+    // 的账密复验签发，不用重新输密码。失败只记日志（服务端不可达/重启后无存储
+    // 凭据），本次启动按原 token 继续用，过期后前端会弹登录框兜底。
+    let refresh_due = crate::core::enterprise_session::expires_in_days(&session.token)
+        .map(|days| days < 7.0)
+        .unwrap_or(false);
+    if refresh_due {
+        let store = store.clone();
+        let username = session.username.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let new_token = {
+                let mut api_guard = get_or_create_api();
+                let api = api_guard.as_mut().unwrap();
+                match api.refresh() {
+                    Ok(t) => t,
+                    Err(e) => {
+                        log::info!("企业登录态: 自动续期未成功（{e:#}），按原 token 继续");
+                        return;
+                    }
+                }
+            };
+            crate::core::enterprise_session::save(&store, &username, &new_token);
+            crate::core::feedback_token::write_token(&new_token);
+            log::info!("企业登录态: token 已自动续期（用户 {}）", username);
+        });
+    }
 
     log::info!(
         "企业登录态: 已恢复登录（用户 {}）",

@@ -17,6 +17,15 @@ pub struct Session {
     pub username: String,
 }
 
+/// `restore` 的结果。`Expired` 单独分出来是因为反馈插件目录里还躺着同一个
+/// 过期 JWT（hook 每次上报都拿它撞 401），调用方要连带清掉；核心层不碰
+/// 反馈插件的文件系统（单元测试也不能有真机副作用），清理放在命令层。
+pub enum Restored {
+    Session(Session),
+    Expired,
+    None,
+}
+
 /// 登录成功后调用：加密落库。
 pub fn save(store: &SkillStore, username: &str, token: &str) {
     if let Err(e) = store.set_setting(USERNAME_KEY, username) {
@@ -36,9 +45,10 @@ pub fn clear(store: &SkillStore) {
     }
 }
 
-/// 启动时调用：读回 token。返回 `None` 表示没有可用登录态（从未登录 / 已登出 /
-/// 已过期 / 密文解不开），调用方应保持未登录。
-pub fn restore(store: &SkillStore) -> Option<Session> {
+/// 启动时调用：读回 token。`Restored::None` 表示没有可用登录态（从未登录 /
+/// 已登出 / 密文解不开），`Restored::Expired` 表示 token 过期已清除（调用方
+/// 还应清理反馈插件目录的 token 残留），两种情况调用方都应保持未登录。
+pub fn restore(store: &SkillStore) -> Restored {
     let token = match store.get_setting(TOKEN_KEY) {
         Ok(Some(t)) => t,
         Ok(None) => {
@@ -49,7 +59,7 @@ pub fn restore(store: &SkillStore) -> Option<Session> {
                     "企业登录态: 发现用户 {username} 的落盘记录但 token 缺失，按未登录处理"
                 );
             }
-            return None;
+            return Restored::None;
         }
         // `.secret.key` 被删或换过 → 旧密文解不开，按未登录处理并清掉残留，
         // 否则每次启动都会重复报同一个解密错误。
@@ -57,19 +67,19 @@ pub fn restore(store: &SkillStore) -> Option<Session> {
             log::warn!("企业登录态: 读取 token 失败（密钥可能已变更），清除残留 {e}");
             let _ = store.remove_setting(TOKEN_KEY);
             let _ = store.remove_setting(USERNAME_KEY);
-            return None;
+            return Restored::None;
         }
     };
 
     if token.trim().is_empty() {
         let _ = store.remove_setting(TOKEN_KEY);
-        return None;
+        return Restored::None;
     }
 
     if is_expired(&token) {
         log::info!("企业登录态: 本地 token 已过期，清除并保持未登录");
         clear(store);
-        return None;
+        return Restored::Expired;
     }
 
     let username = store
@@ -77,7 +87,7 @@ pub fn restore(store: &SkillStore) -> Option<Session> {
         .ok()
         .flatten()
         .unwrap_or_default();
-    Some(Session { token, username })
+    Restored::Session(Session { token, username })
 }
 
 /// 本地解析 JWT 的 `exp` 判断是否过期。
@@ -96,6 +106,15 @@ fn is_expired(token: &str) -> bool {
     };
     // 30 秒宽限，吸收客户端与服务端的时钟偏差。
     exp + 30 < chrono::Utc::now().timestamp()
+}
+
+/// 距过期还剩多少天（本地解析 `exp`；解析不出返回 `None`，调用方按"不急"处理）。
+/// 供启动时的主动续期判断：剩余不足 7 天就先换新，别等 401 之后再补救。
+pub fn expires_in_days(token: &str) -> Option<f64> {
+    let payload = decode_jwt_payload(token)?;
+    let claims = serde_json::from_str::<serde_json::Value>(&payload).ok()?;
+    let exp = claims.get("exp")?.as_i64()?;
+    Some((exp - chrono::Utc::now().timestamp()) as f64 / 86400.0)
 }
 
 fn decode_jwt_payload(token: &str) -> Option<String> {
@@ -166,11 +185,13 @@ mod tests {
         let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
         let token = live_token("majianquan");
 
-        assert!(restore(&store).is_none());
+        assert!(matches!(restore(&store), Restored::None));
 
         save(&store, "majianquan", &token);
 
-        let session = restore(&store).expect("登录后应能恢复");
+        let crate::core::enterprise_session::Restored::Session(session) = restore(&store) else {
+            panic!("登录后应能恢复");
+        };
         assert_eq!(session.token, token);
         assert_eq!(session.username, "majianquan");
 
@@ -183,7 +204,7 @@ mod tests {
         assert!(raw.starts_with(crate::core::crypto::ENC_PREFIX));
 
         clear(&store);
-        assert!(restore(&store).is_none());
+        assert!(matches!(restore(&store), Restored::None));
     }
 
     #[test]
@@ -193,7 +214,8 @@ mod tests {
         let expired = jwt_with_exp(chrono::Utc::now().timestamp() - 60);
 
         save(&store, "majianquan", &expired);
-        assert!(restore(&store).is_none());
+        // 过期单独分出来：调用方要连反馈插件的 token 文件一起清（见 restore_session）
+        assert!(matches!(restore(&store), Restored::Expired));
         // 过期清除后，落盘也不该再留着
         assert!(store.raw_setting_for_test(TOKEN_KEY).unwrap().is_none());
     }

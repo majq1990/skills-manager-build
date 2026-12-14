@@ -17,7 +17,17 @@ function withLock(fn) {
 }
 function load() { try { return JSON.parse(readFileSync(STATE, 'utf8')); } catch { return { sessions: {}, reports: [] }; }
 }
-function save(s) { if (!existsSync(STATE_DIR)) mkdirSync(STATE_DIR, { recursive: true }); writeFileSync(STATE, JSON.stringify(s)); }
+// Stop/SessionEnd 常不触发，sessions 只增不减（实测 19 天积 2670 条/371KB，
+// 每个 hook 都要读写整个文件）。超限按插入序裁掉最旧的，防 tracker 膨胀拖慢 hook。
+const MAX_SESSIONS = 500;
+function save(s) {
+  if (!existsSync(STATE_DIR)) mkdirSync(STATE_DIR, { recursive: true });
+  const keys = Object.keys(s.sessions || {});
+  if (keys.length > MAX_SESSIONS) {
+    for (const k of keys.slice(0, keys.length - MAX_SESSIONS)) delete s.sessions[k];
+  }
+  writeFileSync(STATE, JSON.stringify(s));
+}
 
 const dayStart = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
 function underCap(s, now) { s.reports = (s.reports || []).filter(t => t >= dayStart()); return s.reports.length < DAILY_CAP; }

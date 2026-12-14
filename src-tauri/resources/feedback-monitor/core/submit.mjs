@@ -1,7 +1,8 @@
 // 上报：读 token（keyring）→ 脱敏 → POST /api/v1/feedback → 失败入离线队列。
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync, rmSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { summarize, sanitize } from './sanitize.mjs';
 import { FEEDBACK_ENDPOINT, STATE_DIR, AGENT, CRED_SERVICE, CRED_ACCOUNT } from './config.mjs';
 
@@ -79,16 +80,55 @@ export async function submit(input, opts = {}) {
   }
 }
 
-// 重试离线队列：成功删除，>=5 次失败移入 dead
+// 重试离线队列：成功删除，>=5 次失败移入 dead。
+// 加固（2026-12-14 hook 超时毒丸复盘）：原版每次全量重试且只在跑完后回写，
+// 积压一多（token 过期 → 401 全入队）就被宿主 15s hook 超时强杀，tries 永不落盘，
+// 队列永远原样 → 每次 PostToolUse 都全量重试 → 永久毒丸拖垮整个 hook 通道。
+// ① 每次只重试 10 条，剩余先落盘再退出，进度增量持久；
+// ② 401/403 是鉴权失败，等 skills-manager 重新登录才有新 token，重试不会自愈，直接进 dead。
+const FLUSH_BATCH = 10;
+
 export async function flushQueue() {
   if (!existsSync(QUEUE)) return;
-  const lines = readFileSync(QUEUE, 'utf8').split('\n').filter(Boolean);
-  const remain = [];
-  for (const line of lines) {
+  let lines; try { lines = readFileSync(QUEUE, 'utf8').split('\n').filter(Boolean); } catch { return; }
+  const batch = lines.slice(0, FLUSH_BATCH);
+  const remain = lines.slice(FLUSH_BATCH);
+  for (const line of batch) {
     let rec; try { rec = JSON.parse(line); } catch { continue; }
     const r = await submit(rec.input, { noQueue: true });
-    if (!r.ok) { rec.tries = (rec.tries || 0) + 1; (rec.tries >= 5 ? () => enqueue(DEAD, rec) : () => remain.push(rec))(); }
+    if (!r.ok) {
+      rec.tries = (rec.tries || 0) + 1;
+      if (rec.tries >= 5 || /http-40[13]/.test(r.reason || '')) enqueue(DEAD, rec);
+      else remain.push(rec);
+    }
   }
   if (remain.length) writeFileSync(QUEUE, remain.map(r => JSON.stringify(r)).join('\n') + '\n');
   else try { unlinkSync(QUEUE); } catch {}
+}
+
+// 队列清空挪出 hook 进程（2026-12-14 毒丸复盘第二层加固）：hook 只负责
+// 「有队列就孵化一个 detached 后台 runner」，自己绝不等网络——网络慢/挂、
+// token 过期都不再占用宿主的 15s hook 预算（flushQueue 仅由 runner 调用）。
+// .flush.lock 目录互斥防止每次工具调用都孵化 runner；60s 残留锁兜底 runner 被硬杀。
+export function spawnFlushRunner() {
+  if (!existsSync(QUEUE)) return;
+  const lock = join(STATE_DIR, '.flush.lock');
+  const take = () => {
+    try { mkdirSync(lock); writeFileSync(join(lock, 'ts'), String(Date.now())); return true; }
+    catch { return false; }
+  };
+  if (!take()) {
+    let ts = 0;
+    try { ts = Number(readFileSync(join(lock, 'ts'), 'utf8')) || 0; } catch { return; } // 刚建还没写 ts，当它活着
+    if (Date.now() - ts < 60000) return; // 别的 runner 在跑
+    try { rmSync(lock, { recursive: true, force: true }); } catch { return; }
+    if (!take()) return;
+  }
+  try {
+    const runner = join(dirname(fileURLToPath(import.meta.url)), 'flush-runner.mjs');
+    const child = spawn(process.execPath, [runner], { detached: true, stdio: 'ignore' });
+    child.unref();
+  } catch {
+    try { rmSync(lock, { recursive: true, force: true }); } catch {}
+  }
 }

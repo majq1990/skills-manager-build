@@ -47,12 +47,30 @@ pub fn write_token(token: &str) {
 fn write_one(dir: &Path, token: &str) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let path = dir.join("token");
+    // 旧版把文件限成属主只读（:R），导致后续续期/重登回写 Permission denied、
+    // 文件永远停在首装旧 JWT——先放开属主写权限再写（若文件已存在且只读）。
+    if path.exists() {
+        if let Some(user) = std::env::var_os("USERNAME") {
+            let _ = std::process::Command::new("icacls")
+                .arg(path.as_os_str())
+                .arg("/grant:r")
+                .arg(format!("{}:F", user.to_string_lossy()))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
     fs::write(&path, token.as_bytes())?;
     restrict(&path);
     Ok(())
 }
 
-/// 限属主可读，去掉继承的其他 ACL。
+/// 限属主访问，去掉继承的其他 ACL。
+///
+/// 属主必须给完整控制（F）而不是只读（R）：token 是先写后限权，续期/重登还要
+/// 回写同一个文件——2026-12-14 实测 :R 会让属主自己都写不进（fs::write 被拒），
+/// token 文件永远停在第一次安装时写入的旧 JWT，续期链在这里断掉。继承已移除，
+/// 其他账户本来就无任何权限，F 不会放大暴露面。
 fn restrict(path: &Path) {
     #[cfg(windows)]
     {
@@ -62,7 +80,7 @@ fn restrict(path: &Path) {
                 .arg(path)
                 .arg("/inheritance:r")
                 .arg("/grant:r")
-                .arg(format!("{user}:R"))
+                .arg(format!("{user}:F"))
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status();

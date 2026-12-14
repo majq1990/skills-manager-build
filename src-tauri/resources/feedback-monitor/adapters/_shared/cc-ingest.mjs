@@ -32,7 +32,7 @@ export async function run(agent) {
   const raw = await readStdin();
   let e; try { e = JSON.parse(raw); } catch { process.exit(0); }
   const { recordTool, checkStuck, shouldReportError, resetSession, noteUserMessage, setActiveSkill, getActiveSkill } = await load('tracker.mjs');
-  const { submit, flushQueue } = await load('submit.mjs');
+  const { submit, spawnFlushRunner } = await load('submit.mjs');
   const { loadEnterpriseSkills } = await load('config.mjs');
   const { readExcerpt, readToolTrail } = await load('transcript.mjs');
 
@@ -43,7 +43,7 @@ export async function run(agent) {
   const trail = () => readToolTrail(e.transcript_path, { last: 22 }); // 工具调用时间线（分析卡点）
 
   if (ev === 'PostToolUse') {
-    flushQueue().catch(() => {});
+    spawnFlushRunner(); // 队列清空在 detached 后台跑，hook 进程不等网络
     // 认出并记住当前会话的活动企业 skill（跨 hook 进程持久化）
     const sk = detectSkill(e, ENTERPRISE);
     if (sk) { setActiveSkill(sid, sk); process.exit(0); }

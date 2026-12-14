@@ -100,6 +100,15 @@ pub struct UploadResponse {
     pub status: String,
 }
 
+/// `/auth/refresh` 的响应（服务端凭登录时存储的账密向 Redmine 复验后签发新 JWT）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RefreshResponse {
+    #[serde(default)]
+    pub success: bool,
+    #[serde(default)]
+    pub token: String,
+}
+
 pub struct EnterpriseApi {
     base_url: String,
     token: Option<String>,
@@ -228,6 +237,34 @@ impl EnterpriseApi {
         }
 
         Ok(login_resp)
+    }
+
+    /// 用当前 token 调服务端 `/auth/refresh` 换新 JWT。成功后更新内存 token 并
+    /// 返回新 token（调用方负责落库 + 回写反馈插件的 token 文件）。
+    /// 服务端已放宽：签名有效但过期不超过宽限窗（JWT_REFRESH_GRACE_DAYS，默认
+    /// 30 天）的 JWT 也受理；再往后/无存储凭据才会拒绝——那只能重新登录。
+    pub fn refresh(&mut self) -> Result<String> {
+        let client = Self::build_client();
+        let url = format!("{}/auth/refresh", self.base_url);
+
+        let resp = client
+            .post(&url)
+            .header("Authorization", self.auth_header()?)
+            .send()
+            .context("Failed to connect to enterprise server for token refresh")?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().unwrap_or_default();
+            anyhow::bail!("Token refresh failed ({}): {}", status, text);
+        }
+
+        let parsed: RefreshResponse = resp.json().context("Failed to parse refresh response")?;
+        if !parsed.success || parsed.token.trim().is_empty() {
+            anyhow::bail!("Token refresh rejected by server");
+        }
+        self.token = Some(parsed.token.clone());
+        Ok(parsed.token)
     }
 
     /// Map server LoginResponse to frontend-compatible format
