@@ -30,6 +30,12 @@ pub struct StartupTimings {
     /// without being fully populated still produces an obvious value in
     /// the log instead of an empty string.
     pub apply_scenario_kind: &'static str,
+    /// Outcome of the 2026-12-28 identity migration (legacy
+    /// `~/.skills-manager` -> `~/.skills-manager-egova`), if it ran. `None`
+    /// when there was nothing to migrate. Surfaced through `StartupTimings`
+    /// because the migration itself runs before the logger is installed and
+    /// its own log lines would be dropped.
+    pub identity_migration: Option<String>,
     pub total_ms: u128,
 }
 
@@ -46,6 +52,7 @@ impl Default for StartupTimings {
             write_all_from_db_ms: None,
             apply_scenario_ms: 0,
             apply_scenario_kind: "unknown",
+            identity_migration: None,
             total_ms: 0,
         }
     }
@@ -128,7 +135,8 @@ fn initialize_store_inner(
     let mut timings = StartupTimings::default();
 
     let step = Instant::now();
-    central_repo::ensure_central_repo().context("Failed to create central repo")?;
+    timings.identity_migration =
+        central_repo::ensure_central_repo().context("Failed to create central repo")?;
     timings.ensure_central_repo_ms = step.elapsed().as_millis();
 
     let db_path = central_repo::db_path();
@@ -192,6 +200,9 @@ impl StartupTimings {
             self.total_ms,
             self.skill_count
         );
+        if let Some(outcome) = &self.identity_migration {
+            log::info!("startup: {}", outcome);
+        }
         log::info!(
             "startup: ensure_central_repo {} ms, open_store {} ms, migrate_legacy_tool_keys {} ms",
             self.ensure_central_repo_ms,

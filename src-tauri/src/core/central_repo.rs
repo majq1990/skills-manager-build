@@ -36,14 +36,170 @@ struct RepoPathConfig {
 fn default_base_dir() -> PathBuf {
     dirs::home_dir()
         .expect("Cannot determine home directory")
+        .join(".skills-manager-egova")
+}
+
+/// Pre-identity-migration enterprise data root (`~/.skills-manager`).
+///
+/// 2026-12-28：本机 skills-manager 曾被上游开源构建（同 productName/identifier，
+/// 固定写 `~/.skills-manager`）静默覆盖。企业线自此整体迁移到独立身份
+/// （identifier `com.egova.skillsmanager`、productName `skills-manager-egova`、
+/// 数据根 `~/.skills-manager-egova`），与上游构建物理隔离。上游构建仍会使用
+/// 旧根目录，因此迁移后旧根必须保持「无企业数据」状态。
+fn legacy_base_dir() -> PathBuf {
+    dirs::home_dir()
+        .expect("Cannot determine home directory")
         .join(".skills-manager")
 }
 
 fn config_file_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(default_base_dir)
-        .join("skills-manager")
+        .join("skills-manager-egova")
         .join(CONFIG_FILE_NAME)
+}
+
+fn runtime_base_dir_override_is_set() -> bool {
+    BASE_DIR_OVERRIDE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap()
+        .is_some()
+}
+
+/// Adopt the pre-migration data root wholesale on the first run after the
+/// identity upgrade.
+///
+/// The whole directory is renamed in one shot so the move is all-or-nothing.
+/// If the rename fails (the legacy app may still be running and holding the
+/// DB open), retry briefly, then DO NOT split the data: serve the legacy root
+/// for this session through the runtime override and retry on the next start.
+/// Skipped whenever a runtime override is active (CLI `--skills-root`, tests)
+/// so it never touches unrelated checkouts or test fixtures.
+///
+/// Returns a human-readable outcome. `None` = nothing to do. The string is
+/// logged by the caller AFTER `tauri_plugin_log` is installed — everything
+/// logged in here would be lost to the no-op default logger, because this
+/// runs in the pre-builder `initialize_store` phase.
+fn migrate_legacy_identity_root() -> Option<String> {
+    if runtime_base_dir_override_is_set() {
+        return None;
+    }
+    let new_base = default_base_dir();
+    let legacy = legacy_base_dir();
+    if legacy == new_base || !legacy.exists() {
+        return None;
+    }
+    if new_base.exists() {
+        // On inspection error treat the target as populated and fall back to
+        // the legacy root: never risk destroying data we cannot verify.
+        let populated = match directory_has_entries(&new_base) {
+            Ok(v) => v,
+            Err(e) => {
+                set_runtime_base_dir_override(Some(legacy));
+                return Some(format!(
+                    "identity migration: cannot inspect {} ({}); \
+                     serving legacy root for this session",
+                    new_base.display(),
+                    e
+                ));
+            }
+        };
+        if populated {
+            return Some(format!(
+                "identity migration: {} already populated, keeping it (legacy {} left untouched)",
+                new_base.display(),
+                legacy.display()
+            ));
+        }
+        // Leftover empty skeleton from an earlier aborted attempt: clear it so
+        // the rename below can proceed.
+        if let Err(e) = fs::remove_dir_all(&new_base) {
+            set_runtime_base_dir_override(Some(legacy));
+            return Some(format!(
+                "identity migration: cannot clear empty skeleton {} ({}); \
+                 serving legacy root for this session",
+                new_base.display(),
+                e
+            ));
+        }
+    }
+    if let Some(parent) = new_base.parent() {
+        if let Err(e) = fs::create_dir_all(parent) {
+            return Some(format!(
+                "identity migration: cannot create parent {} ({}); keeping legacy root",
+                parent.display(),
+                e
+            ));
+        }
+    }
+    // The rename can fail while handles from the just-uninstalled legacy app
+    // (or an AV scan of it) are still being released — retry briefly before
+    // falling back to the legacy root for this session.
+    let mut last_err = None;
+    for _attempt in 0..5 {
+        match fs::rename(&legacy, &new_base) {
+            Ok(()) => {
+                carry_over_legacy_repo_config();
+                return Some(format!(
+                    "identity migration: moved legacy root {} -> {}",
+                    legacy.display(),
+                    new_base.display()
+                ));
+            }
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+            }
+        }
+    }
+    let e = last_err.expect("rename attempted at least once");
+    set_runtime_base_dir_override(Some(legacy.clone()));
+    Some(format!(
+        "identity migration: rename {} -> {} failed after retries ({}); \
+         serving legacy root for this session, will retry on next start",
+        legacy.display(),
+        new_base.display(),
+        e
+    ))
+}
+
+/// A user-customized central-repo path lives in the pre-migration config file
+/// (`%APPDATA%/skills-manager/repo-config.json`). Carry it into the new
+/// identity's config location so a customized setup survives the upgrade.
+fn carry_over_legacy_repo_config() {
+    let Some(old_path) = dirs::config_dir().map(|d| {
+        d.join("skills-manager")
+            .join(CONFIG_FILE_NAME)
+    }) else {
+        return;
+    };
+    let Ok(raw) = fs::read_to_string(&old_path) else {
+        return;
+    };
+    let new_path = config_file_path();
+    if let Some(parent) = new_path.parent() {
+        if let Err(e) = fs::create_dir_all(parent) {
+            log::warn!(
+                "identity migration: cannot create config dir {}: {}",
+                parent.display(),
+                e
+            );
+            return;
+        }
+    }
+    match fs::write(&new_path, &raw) {
+        Ok(()) => log::info!(
+            "identity migration: carried repo config {} -> {}",
+            old_path.display(),
+            new_path.display()
+        ),
+        Err(e) => log::warn!(
+            "identity migration: could not carry repo config to {}: {}",
+            new_path.display(),
+            e
+        ),
+    }
 }
 
 fn load_config() -> RepoPathConfig {
@@ -372,7 +528,9 @@ fn migrate_repo_if_needed(config: &mut RepoPathConfig, current_base: &Path) -> R
     Ok(())
 }
 
-pub fn ensure_central_repo() -> Result<()> {
+pub fn ensure_central_repo() -> Result<Option<String>> {
+    let identity_migration = migrate_legacy_identity_root();
+
     let mut config = load_config();
     let current_base = base_dir();
     migrate_repo_if_needed(&mut config, &current_base)?;
@@ -402,7 +560,7 @@ pub fn ensure_central_repo() -> Result<()> {
         }
     }
 
-    Ok(())
+    Ok(identity_migration)
 }
 
 #[cfg(test)]

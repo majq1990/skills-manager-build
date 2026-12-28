@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "skills-manager",
-  "version": "1.25.15",
-  "identifier": "com.agentskills.desktop",
+  "productName": "skills-manager-egova",
+  "version": "1.25.16",
+  "identifier": "com.egova.skillsmanager",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://127.0.0.1:1430",

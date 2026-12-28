@@ -35,11 +35,11 @@ const fileNameFromUrl = (url, fallback) => {
 };
 const nsisFile = fileNameFromUrl(
   nsis.url,
-  `skills-manager_${manifest.version}_x64-setup.exe`,
+  `skills-manager-egova_${manifest.version}_x64-setup.exe`,
 );
 const msiFile = fileNameFromUrl(
   platforms["windows-x86_64-msi"]?.url,
-  `skills-manager_${manifest.version}_x64_en-US.msi`,
+  `skills-manager-egova_${manifest.version}_x64_en-US.msi`,
 );
 const readSignature = (filename, fallback) => {
   const path = `${sigDir}/${filename}`;

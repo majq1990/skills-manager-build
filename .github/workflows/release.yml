@@ -145,7 +145,7 @@ jobs:
         if: startsWith(matrix.platform, 'macos')
         run: |
           set -euo pipefail
-          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/skills-manager.app"
+          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/skills-manager-egova.app"
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 
   verify-updater-assets:

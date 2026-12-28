@@ -1,5 +1,17 @@
 ; skills-manager NSIS installer hooks.
 ;
+; ── Identity migration (2026-12-28, PREINSTALL below) ──────────────────────
+; The enterprise product was renamed (skills-manager -> skills-manager-egova,
+; identifier com.agentskills.desktop -> com.egova.skillsmanager) so that the
+; upstream open-source builds — same original identity — can no longer
+; overwrite the enterprise install in place (this bit one machine for real:
+; an upstream setup.exe silently replaced the whole install dir). When
+; upgrading from a legacy build, PREINSTALL stops the legacy app and uninstals
+; it silently (user data under ~/.skills-manager is NOT touched by the
+; legacy uninstaller; the app itself adopts it into ~/.skills-manager-egova
+; on first run).
+;
+; ── WebView2 POSTINSTALL check ─────────────────────────────────────────────
 ; WebView2 stays an ONLINE install (bundle.windows.webviewInstallMode =
 ; downloadBootstrapper): the installer downloads the ~1.8MB bootstrapper and
 ; runs it. On healthy machines that is enough.
@@ -14,6 +26,41 @@
 ; present (registry version + the runtime binary on disk). When it is not,
 ; the user gets an explanation and a one-click jump to the download page,
 ; instead of a silent install followed by an unexplained startup error.
+
+!macro NSIS_HOOK_PREINSTALL
+  ; --- legacy identity cleanup (skills-manager -> skills-manager-egova) ---
+  ; Only act when a legacy uninstall entry actually exists, so clean machines
+  ; see no extra noise. The legacy uninstaller runs silently (/S) and does not
+  ; touch ~/.skills-manager, which the new app migrates on first run.
+  StrCpy $2 ""
+  ReadRegStr $2 HKCU \
+    "Software\Microsoft\Windows\CurrentVersion\Uninstall\skills-manager" \
+    "UninstallString"
+  ReadRegStr $3 HKCU \
+    "Software\Microsoft\Windows\CurrentVersion\Uninstall\skills-manager" \
+    "QuietUninstallString"
+  ${If} $3 != ""
+    StrCpy $2 $3
+  ${EndIf}
+
+  ${If} $2 != ""
+    DetailPrint "检测到旧版 Skills Manager，正在停止并移除旧安装…"
+    ; NO /T here: when this installer is launched by the legacy app's own
+    ; updater, the installer itself is a CHILD of skills-manager.exe — /T
+    ; would kill the installer mid-run. Killing just the image is enough to
+    ; release the file locks.
+    nsExec::Exec 'taskkill /F /IM skills-manager.exe'
+    Pop $4
+    Sleep 800
+    ; QuietUninstallString already ends in /S; plain UninstallString needs it.
+    ${If} $3 == ""
+      ExecWait '$2 /S' $4
+    ${Else}
+      ExecWait '$2' $4
+    ${EndIf}
+    Sleep 500
+  ${EndIf}
+!macroend
 
 !macro NSIS_HOOK_POSTINSTALL
   ; --- locate a registered WebView2 runtime version -------------------

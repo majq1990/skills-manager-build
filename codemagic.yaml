@@ -3,7 +3,7 @@
 # because direct Codemagic-to-demo transfer is too slow.
 workflows:
   macos-build:
-    name: skills-manager macOS build
+    name: skills-manager-egova macOS build
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
@@ -58,12 +58,12 @@ workflows:
           set -euxo pipefail
           mkdir -p out
           VERSION=$(node -p "require('./package.json').version")
-          cp src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "out/skills-manager_${VERSION}_aarch64.dmg"
-          cp src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz "out/skills-manager_${VERSION}_aarch64.app.tar.gz"
-          cp src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig "out/skills-manager_${VERSION}_aarch64.app.tar.gz.sig"
-          cp src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg "out/skills-manager_${VERSION}_x86_64.dmg"
-          cp src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz "out/skills-manager_${VERSION}_x86_64.app.tar.gz"
-          cp src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig "out/skills-manager_${VERSION}_x86_64.app.tar.gz.sig"
+          cp src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "out/skills-manager-egova_${VERSION}_aarch64.dmg"
+          cp src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz "out/skills-manager-egova_${VERSION}_aarch64.app.tar.gz"
+          cp src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig "out/skills-manager-egova_${VERSION}_aarch64.app.tar.gz.sig"
+          cp src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg "out/skills-manager-egova_${VERSION}_x86_64.dmg"
+          cp src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz "out/skills-manager-egova_${VERSION}_x86_64.app.tar.gz"
+          cp src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig "out/skills-manager-egova_${VERSION}_x86_64.app.tar.gz.sig"
           ls -la out/
 
     artifacts:
