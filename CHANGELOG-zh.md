@@ -5,6 +5,22 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.25.16] - 2026-12-28
+
+### 发布概览
+- 企业身份隔离：应用迁移到独立的产品身份与数据根目录，开源上游构建从此不可能再覆盖企业安装（2026-12-28 某用户机器被上游构建静默替换整个安装目录事件的根因修复）
+
+### 用户可见更新
+- **全新安装位置与应用名**：应用现安装到 `skills-manager-egova`（原 `skills-manager`）。窗口标题与应用内品牌保持「Skills Manager」不变。技能、agent、预设与设置在首次启动时自动迁移
+- **升级时一次性迁移**：升级器会停止旧版、移除旧安装，新应用以一次原子改名收编旧数据目录（`~/.skills-manager` → `~/.skills-manager-egova`）。若升级刚完成时个别文件仍被占用，应用本次会话继续使用旧位置、下次启动完成搬迁——数据永远不会被拆分或丢失
+- 自定义过「中央仓库路径」的用户，配置会自动搬运到新配置位置
+- 修复：迁移结果现在会写入启动日志（`startup: identity migration: ...`），搬迁过程可观测而非静默
+
+### 开发者与治理更新
+- 打包身份变更：identifier `com.agentskills.desktop` → `com.egova.skillsmanager`，productName `skills-manager` → `skills-manager-egova`；安装包文件名切换为 `skills-manager-egova_*`
+- NSIS 安装器新增钩子：升级时先停止并静默卸载旧产品再安装新版（旧卸载器不动用户数据，由首启迁移收编）
+- 更新源、端点与签名密钥不变（`https://demo.egova.com.cn/MediaRoot/skill-manager/latest.json`）
+
 ## [1.25.15] - 2026-12-14
 
 ### 发布概览

@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.16] - 2026-12-28
+
+### Release Overview
+- Enterprise identity isolation: the app moves to its own product identity and data root so open-source upstream builds can never overwrite the enterprise install again (root-cause fix for the 2026-12-28 incident where an upstream build silently replaced the whole install directory on a user machine)
+
+### User-facing
+- **New install location and app name**: the app now installs to `skills-manager-egova` instead of `skills-manager`. The window title and in-app branding stay "Skills Manager". Your skills, agents, presets and settings are migrated automatically on first launch
+- **One-time migration on upgrade**: the updater stops the old app, removes the old install, and the new app adopts the old data directory (`~/.skills-manager` -> `~/.skills-manager-egova`) in one atomic move. If files are still held open right after the upgrade, the app keeps serving the old location for that session and completes the move on the next start - no data is ever split or lost
+- A customized central-repository path (if configured) is carried over to the new config location automatically
+- Fixed: migration outcome is now reported in the startup log (`startup: identity migration: ...`), so the move is observable instead of silent
+
+### Developer & Governance
+- Bundle identity changed: identifier `com.agentskills.desktop` -> `com.egova.skillsmanager`, productName `skills-manager` -> `skills-manager-egova`; artifact names switch to `skills-manager-egova_*`
+- NSIS installer hook added: on upgrade it stops and silently uninstalls the legacy product before installing the new one (user data is untouched by the legacy uninstaller; the first-run migration adopts it)
+- Updater feed, endpoint and signing key are unchanged (`https://demo.egova.com.cn/MediaRoot/skill-manager/latest.json`)
+
 ## [1.25.15] - 2026-12-14
 
 ### Release Overview
